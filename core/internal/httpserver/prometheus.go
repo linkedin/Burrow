@@ -124,7 +124,9 @@ func (hc *Coordinator) handlePrometheusMetrics() http.HandlerFunc {
 					"consumer_group": consumer,
 				}
 
-				consumerTotalLagGauge.With(labels).Set(float64(consumerStatus.TotalLag))
+				if consumerStatus.Complete == 1.0 {
+					consumerTotalLagGauge.With(labels).Set(float64(consumerStatus.TotalLag))
+				}
 				consumerStatusGauge.With(labels).Set(float64(consumerStatus.Status))
 
 				for _, partition := range consumerStatus.Partitions {
@@ -135,9 +137,8 @@ func (hc *Coordinator) handlePrometheusMetrics() http.HandlerFunc {
 						"partition":      strconv.FormatInt(int64(partition.Partition), 10),
 					}
 
-					consumerPartitionLagGauge.With(labels).Set(float64(partition.CurrentLag))
-
 					if partition.Complete == 1.0 {
+						consumerPartitionLagGauge.With(labels).Set(float64(partition.CurrentLag))
 						consumerPartitionCurrentOffset.With(labels).Set(float64(partition.End.Offset))
 						partitionStatusGauge.With(labels).Set(float64(partition.Status))
 					}
