@@ -152,7 +152,7 @@ func TestHttpServer_handlePrometheusMetrics(t *testing.T) {
 	assert.Contains(t, promExp, `burrow_kafka_consumer_partition_lag{cluster="testcluster",consumer_group="testgroup",partition="0",topic="testtopic"} 100`)
 	assert.Contains(t, promExp, `burrow_kafka_consumer_partition_lag{cluster="testcluster",consumer_group="testgroup",partition="1",topic="testtopic"} 10`)
 	assert.Contains(t, promExp, `burrow_kafka_consumer_partition_lag{cluster="testcluster",consumer_group="testgroup",partition="0",topic="testtopic1"} 50`)
-	assert.Contains(t, promExp, `burrow_kafka_consumer_partition_lag{cluster="testcluster",consumer_group="testgroup",partition="0",topic="incomplete"} 0`)
+	assert.NotContains(t, promExp, `burrow_kafka_consumer_partition_lag{cluster="testcluster",consumer_group="testgroup",partition="0",topic="incomplete"} 0`)
 	assert.Contains(t, promExp, `burrow_kafka_consumer_partition_lag{cluster="testcluster",consumer_group="testgroup",partition="1",topic="incomplete"} 10`)
 
 	assert.Contains(t, promExp, `burrow_kafka_consumer_current_offset{cluster="testcluster",consumer_group="testgroup",partition="0",topic="testtopic"} 22663`)
@@ -167,6 +167,57 @@ func TestHttpServer_handlePrometheusMetrics(t *testing.T) {
 	assert.NotContains(t, promExp, `burrow_kafka_topic_partition_offset{cluster="testcluster",consumer_group="testgroup",partition="0",topic="incomplete"} 0`)
 	assert.NotContains(t, promExp, `burrow_kafka_topic_partition_offset{cluster="testcluster",consumer_group="testgroup",partition="1",topic="incomplete"} 99888`)
 
-	assert.Contains(t, promExp, `burrow_kafka_consumer_partition_lag{cluster="testcluster",consumer_group="testgroup",partition="0",topic="incomplete"} 0`)
 	assert.NotContains(t, promExp, "testgroup2")
+}
+
+func TestHttpServer_handlePrometheusMetrics_IncompleteGroup(t *testing.T) {
+	coordinator := fixtureConfiguredCoordinator()
+
+	go func() {
+		request := <-coordinator.App.StorageChannel
+		request.Reply <- []string{"testcluster"}
+		close(request.Reply)
+
+		request = <-coordinator.App.StorageChannel
+		request.Reply <- []string{"incompletegroup"}
+		close(request.Reply)
+
+		request = <-coordinator.App.StorageChannel
+		request.Reply <- []string{}
+		close(request.Reply)
+	}()
+
+	go func() {
+		request := <-coordinator.App.EvaluatorChannel
+		request.Reply <- &protocol.ConsumerGroupStatus{
+			Cluster:  request.Cluster,
+			Group:    request.Group,
+			Status:   protocol.StatusWarning,
+			Complete: 0.5,
+			TotalLag: 999999,
+			Partitions: []*protocol.PartitionStatus{
+				{
+					Topic:      "backfilltopic",
+					Partition:  0,
+					Status:     protocol.StatusWarning,
+					CurrentLag: 999999,
+					Complete:   0.5,
+					End:        &protocol.ConsumerOffset{Offset: 100},
+				},
+			},
+		}
+		close(request.Reply)
+	}()
+
+	req, err := http.NewRequest("GET", "/metrics", http.NoBody)
+	assert.NoError(t, err)
+
+	rr := httptest.NewRecorder()
+	coordinator.router.ServeHTTP(rr, req)
+
+	assert.Equal(t, http.StatusOK, rr.Code)
+	promExp := rr.Body.String()
+	assert.Contains(t, promExp, `burrow_kafka_consumer_status{cluster="testcluster",consumer_group="incompletegroup"} 2`)
+	assert.NotContains(t, promExp, `burrow_kafka_consumer_lag_total{cluster="testcluster",consumer_group="incompletegroup"}`)
+	assert.NotContains(t, promExp, `burrow_kafka_consumer_partition_lag{cluster="testcluster",consumer_group="incompletegroup",partition="0",topic="backfilltopic"}`)
 }
