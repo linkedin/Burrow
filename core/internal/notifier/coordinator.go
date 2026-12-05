@@ -56,6 +56,7 @@ type Module interface {
 }
 
 type consumerGroup struct {
+	Lock       sync.Mutex
 	ID         string
 	Start      time.Time
 	LastNotify map[string]time.Time
@@ -417,7 +418,10 @@ func (nc *Coordinator) checkAndSendResponseToModules(response *protocol.Consumer
 
 	nc.clusterLock.RLock()
 	defer nc.clusterLock.RUnlock()
-	cluster := nc.clusters[response.Cluster]
+	cluster, ok := nc.clusters[response.Cluster]
+	if !ok {
+		return
+	}
 
 	cluster.Lock.RLock()
 	defer cluster.Lock.RUnlock()
@@ -427,11 +431,15 @@ func (nc *Coordinator) checkAndSendResponseToModules(response *protocol.Consumer
 		return
 	}
 
+	cgroup.Lock.Lock()
 	if cgroup.Start.IsZero() && (response.Status > protocol.StatusOK) {
 		// New incident - assign an ID and start time
 		cgroup.ID = uuid.NewRandom().String()
 		cgroup.Start = time.Now()
 	}
+	startTime := cgroup.Start
+	eventID := cgroup.ID
+	cgroup.Lock.Unlock()
 
 	for _, genericModule := range nc.modules {
 		module := genericModule.(Module)
@@ -447,14 +455,16 @@ func (nc *Coordinator) checkAndSendResponseToModules(response *protocol.Consumer
 		}
 		if module.AcceptConsumerGroup(response) {
 			nc.running.Add(1)
-			nc.notifyModuleFunc(module, response, cgroup.Start, cgroup.ID)
+			nc.notifyModuleFunc(module, response, startTime, eventID)
 		}
 	}
 
 	if response.Status == protocol.StatusOK {
 		// Incident closed - clear the start time and event ID
+		cgroup.Lock.Lock()
 		cgroup.ID = ""
 		cgroup.Start = time.Time{}
+		cgroup.Lock.Unlock()
 	}
 }
 
@@ -544,25 +554,33 @@ func (nc *Coordinator) notifyModule(module Module, status *protocol.ConsumerGrou
 	// Closed incidents get sent regardless of the threshold for the module
 	moduleName := module.GetName()
 	if (!startTime.IsZero()) && (status.Status == protocol.StatusOK) && viper.GetBool("notifier."+moduleName+".send-close") {
+		cgroup.Lock.Lock()
+		cgroup.LastNotify[moduleName] = time.Time{}
+		cgroup.Lock.Unlock()
 		module.Notify(status, eventID, startTime, true)
-		cgroup.LastNotify[module.GetName()] = time.Time{}
 		return
 	}
 
 	// Only send a notification if the current status is above the module's threshold
-	if int(status.Status) < viper.GetInt("notifier."+module.GetName()+".threshold") {
+	if int(status.Status) < viper.GetInt("notifier."+moduleName+".threshold") {
 		return
 	}
 
-	// Only send the open notification once if send-once is configured
-	if (!cgroup.LastNotify[moduleName].IsZero()) && viper.GetBool("notifier."+moduleName+".send-once") {
-		return
-	}
-
-	// Only send the notification if it's been at least our Interval since the last one for this group
+	// Check send-once and send-interval atomically under the group lock before calling Notify
 	currentTime := time.Now()
-	if currentTime.Sub(cgroup.LastNotify[module.GetName()]) > (time.Duration(viper.GetInt("notifier."+moduleName+".send-interval")) * time.Second) {
+	cgroup.Lock.Lock()
+	lastNotify := cgroup.LastNotify[moduleName]
+	if (!lastNotify.IsZero()) && viper.GetBool("notifier."+moduleName+".send-once") {
+		cgroup.Lock.Unlock()
+		return
+	}
+	shouldNotify := currentTime.Sub(lastNotify) > (time.Duration(viper.GetInt("notifier."+moduleName+".send-interval")) * time.Second)
+	if shouldNotify {
+		cgroup.LastNotify[moduleName] = currentTime
+	}
+	cgroup.Lock.Unlock()
+
+	if shouldNotify {
 		module.Notify(status, eventID, startTime, false)
-		cgroup.LastNotify[module.GetName()] = currentTime
 	}
 }

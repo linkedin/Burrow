@@ -608,3 +608,53 @@ func TestCoordinator_ExecuteTemplate(t *testing.T) {
 	assert.Nil(t, err, "Expected no error to be returned")
 	assert.Equalf(t, "testidstring testcluster testgroup OK", bytesToSend.String(), "Unexpected, got: %v", bytesToSend.String())
 }
+
+func TestCoordinator_checkAndSendResponseToModules_Concurrent(t *testing.T) {
+	coordinator := fixtureCoordinator()
+	coordinator.modules = make(map[string]protocol.Module)
+	coordinator.clusters = make(map[string]*clusterGroups)
+	coordinator.notifyModuleFunc = coordinator.notifyModule
+	coordinator.clusterLock = &sync.RWMutex{}
+
+	viper.Reset()
+	viper.Set("notifier.test.threshold", 1)
+	viper.Set("notifier.test.send-interval", 0)
+	viper.Set("notifier.test.send-close", true)
+
+	mockModule := &helpers.MockModule{}
+	mockModule.On("GetName").Return("test")
+	mockModule.On("GetGroupAllowlist").Return((*regexp.Regexp)(nil))
+	mockModule.On("GetGroupDenylist").Return((*regexp.Regexp)(nil))
+	mockModule.On("AcceptConsumerGroup", mock.AnythingOfType("*protocol.ConsumerGroupStatus")).Return(true)
+	mockModule.On("Notify", mock.AnythingOfType("*protocol.ConsumerGroupStatus"), mock.AnythingOfType("string"), mock.AnythingOfType("time.Time"), mock.AnythingOfType("bool")).Return()
+	coordinator.modules["test"] = mockModule
+
+	coordinator.clusters["testcluster"] = &clusterGroups{
+		Lock:   &sync.RWMutex{},
+		Groups: make(map[string]*consumerGroup),
+	}
+	coordinator.clusters["testcluster"].Groups["testgroup"] = &consumerGroup{
+		LastNotify: make(map[string]time.Time),
+	}
+
+	const workers = 16
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			status := protocol.StatusWarning
+			if idx%2 == 0 {
+				status = protocol.StatusOK
+			}
+			coordinator.running.Add(1)
+			coordinator.checkAndSendResponseToModules(&protocol.ConsumerGroupStatus{
+				Cluster: "testcluster",
+				Group:   "testgroup",
+				Status:  status,
+			})
+		}(i)
+	}
+	wg.Wait()
+	coordinator.running.Wait()
+}
