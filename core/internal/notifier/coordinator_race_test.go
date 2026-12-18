@@ -37,16 +37,16 @@ func TestCoordinator_sendEvaluatorRequests(t *testing.T) {
 	}
 	coordinator.clusters["testcluster"].Groups["testgroup"] = &consumerGroup{
 		LastNotify: make(map[string]time.Time),
-		LastEval:   time.Now().Add(-time.Duration(coordinator.minInterval) * time.Second),
 	}
+	coordinator.clusters["testcluster"].Groups["testgroup"].setLastEval(time.Now().Add(-time.Duration(coordinator.minInterval) * time.Second))
 	coordinator.clusters["testcluster2"] = &clusterGroups{
 		Lock:   &sync.RWMutex{},
 		Groups: make(map[string]*consumerGroup),
 	}
 	coordinator.clusters["testcluster2"].Groups["testgroup2"] = &consumerGroup{
 		LastNotify: make(map[string]time.Time),
-		LastEval:   time.Now().Add(-time.Duration(coordinator.minInterval) * time.Second),
 	}
+	coordinator.clusters["testcluster2"].Groups["testgroup2"].setLastEval(time.Now().Add(-time.Duration(coordinator.minInterval) * time.Second))
 
 	coordinator.doEvaluations = true
 	coordinator.running.Add(1)
