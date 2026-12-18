@@ -60,8 +60,26 @@ type ApplicationContext struct {
 	// information, or to fetch the same information. It is serviced by the storage Coordinator.
 	StorageChannel chan *StorageRequest
 
-	// This is a boolean flag which is set by the last subsystem, the consumer, in order to signal when Burrow is ready
+	// This is a boolean flag which is set by the last subsystem, the consumer, in order to signal when Burrow is ready.
+	// It can be set from a background goroutine (see consumer.Coordinator.Start), so use SetAppReady and IsAppReady
+	// to access it once Burrow is running.
 	AppReady bool
+
+	appReadyLock sync.RWMutex
+}
+
+// SetAppReady sets the AppReady flag. It is safe to call from any goroutine.
+func (a *ApplicationContext) SetAppReady(ready bool) {
+	a.appReadyLock.Lock()
+	defer a.appReadyLock.Unlock()
+	a.AppReady = ready
+}
+
+// IsAppReady returns the AppReady flag. It is safe to call from any goroutine.
+func (a *ApplicationContext) IsAppReady() bool {
+	a.appReadyLock.RLock()
+	defer a.appReadyLock.RUnlock()
+	return a.AppReady
 }
 
 // Module is a common interface for all modules so that they can be manipulated by the coordinators in the same way.

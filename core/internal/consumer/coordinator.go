@@ -23,6 +23,7 @@ package consumer
 
 import (
 	"errors"
+	"time"
 
 	"github.com/spf13/viper"
 	"go.uber.org/zap"
@@ -80,6 +81,7 @@ func (cc *Coordinator) Configure() {
 	cc.Log.Info("configuring")
 
 	cc.modules = make(map[string]protocol.Module)
+	viper.SetDefault("general.backfill-ready-timeout", 600)
 
 	// Create all configured cluster modules, add to list of clusters
 	modules := viper.GetStringMap("consumer")
@@ -105,10 +107,48 @@ func (cc *Coordinator) Start() error {
 	if err != nil {
 		return errors.New("Error starting consumer module: " + err.Error())
 	}
-	// All consumers started, Burrow is ready to serve requests
-	// set the readiness probe
-	cc.App.AppReady = true
+	// All consumers started. Modules that backfill offsets (backfill-earliest) are not ready until the backfill
+	// has caught up: until then, the offsets they hold are old ones, and lag computed from them is far too high.
+	// So the readiness probe is only set once every backfill has finished (or timed out).
+	var waiters []backfillWaiter
+	for _, module := range cc.modules {
+		if waiter, ok := module.(backfillWaiter); ok && waiter.backfilling() {
+			waiters = append(waiters, waiter)
+		}
+	}
+	if len(waiters) == 0 {
+		cc.App.SetAppReady(true)
+		return nil
+	}
+
+	// One deadline for all modules, so the total wait is bounded by the timeout (zero or less: no limit)
+	timeout := time.Duration(viper.GetInt("general.backfill-ready-timeout")) * time.Second
+	deadline := time.Now().Add(timeout)
+	cc.Log.Info("waiting for offset backfill to finish before reporting ready", zap.Duration("timeout", timeout))
+	go func() {
+		for _, waiter := range waiters {
+			remaining := time.Duration(0)
+			if timeout > 0 {
+				remaining = time.Until(deadline)
+				if remaining <= 0 {
+					remaining = time.Nanosecond
+				}
+			}
+			if !waiter.waitForBackfill(remaining) {
+				cc.Log.Warn("offset backfill did not finish before general.backfill-ready-timeout, reporting ready anyway",
+					zap.Duration("timeout", timeout))
+				break
+			}
+		}
+		cc.App.SetAppReady(true)
+	}()
 	return nil
+}
+
+// backfillWaiter is implemented by consumer modules that backfill offsets after they start
+type backfillWaiter interface {
+	backfilling() bool
+	waitForBackfill(timeout time.Duration) bool
 }
 
 // Stop calls each of the configured consumer modules' underlying Stop funcs. It is expected that the module Stop will
