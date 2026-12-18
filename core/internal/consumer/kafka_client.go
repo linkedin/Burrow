@@ -50,6 +50,9 @@ type KafkaClient struct {
 
 	quitChannel chan struct{}
 	running     sync.WaitGroup
+
+	// backfillRunning counts the backfill partition consumers that have not yet reached their end offset
+	backfillRunning sync.WaitGroup
 }
 
 type offsetKey struct {
@@ -93,6 +96,7 @@ func (module *KafkaClient) Configure(name, configRoot string) {
 	module.name = name
 	module.quitChannel = make(chan struct{})
 	module.running = sync.WaitGroup{}
+	module.backfillRunning = sync.WaitGroup{}
 
 	module.cluster = viper.GetString(configRoot + ".cluster")
 	if !viper.IsSet("cluster." + module.cluster) {
@@ -224,6 +228,7 @@ func (module *KafkaClient) startBackfillPartitionConsumer(partition int32, clien
 		pconsumer.AsyncClose()
 	} else {
 		module.running.Add(1)
+		module.backfillRunning.Add(1)
 		endWaterMark := &backfillEndOffset{newestOffset}
 		module.Log.Debug("consuming backfill",
 			zap.Int32("partition", partition),
@@ -237,6 +242,9 @@ func (module *KafkaClient) startBackfillPartitionConsumer(partition int32, clien
 
 func (module *KafkaClient) partitionConsumer(consumer sarama.PartitionConsumer, stopAtOffset *backfillEndOffset) {
 	defer module.running.Done()
+	if stopAtOffset != nil {
+		defer module.backfillRunning.Done()
+	}
 	defer consumer.AsyncClose()
 
 	for {
@@ -280,6 +288,32 @@ func (module *KafkaClient) partitionConsumer(consumer sarama.PartitionConsumer, 
 		case <-module.quitChannel:
 			return
 		}
+	}
+}
+
+// backfilling returns true if this module backfills offsets from the start of the offsets topic
+func (module *KafkaClient) backfilling() bool {
+	return module.backfillEarliest
+}
+
+// waitForBackfill blocks until every backfill partition consumer has reached its end offset (or stopped), or until
+// timeout passes. A timeout of zero or less waits without a limit. It returns false if the timeout passed first.
+func (module *KafkaClient) waitForBackfill(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		module.backfillRunning.Wait()
+		close(done)
+	}()
+
+	if timeout <= 0 {
+		<-done
+		return true
+	}
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
 	}
 }
 

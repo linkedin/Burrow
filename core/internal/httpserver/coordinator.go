@@ -305,7 +305,7 @@ func (hc *Coordinator) handleReady(w http.ResponseWriter, r *http.Request, _ htt
 		w.Header().Set("Access-Control-Allow-Origin", corsHeader)
 	}
 
-	if hc.App.AppReady {
+	if hc.App.IsAppReady() {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("READY"))
 	} else {
