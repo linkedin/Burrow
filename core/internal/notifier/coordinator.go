@@ -56,6 +56,10 @@ type Module interface {
 }
 
 type consumerGroup struct {
+	// lock guards ID, Start and LastNotify. Evaluator responses for the same group are handled by concurrent
+	// goroutines that only hold read locks on the cluster maps, so the per-group state needs its own lock.
+	lock sync.Mutex
+
 	ID         string
 	Start      time.Time
 	LastNotify map[string]time.Time
@@ -427,6 +431,12 @@ func (nc *Coordinator) checkAndSendResponseToModules(response *protocol.Consumer
 		return
 	}
 
+	// Hold the group's lock while checking and updating its incident and notification state, so that concurrent
+	// responses for the same group don't race (concurrent map writes are fatal) or send duplicate notifications.
+	// This only serializes work for this one group, and doesn't block the cluster maps.
+	cgroup.lock.Lock()
+	defer cgroup.lock.Unlock()
+
 	if cgroup.Start.IsZero() && (response.Status > protocol.StatusOK) {
 		// New incident - assign an ID and start time
 		cgroup.ID = uuid.NewRandom().String()
@@ -534,7 +544,7 @@ func (nc *Coordinator) processConsumerList(cluster string, replyChan chan interf
 func (nc *Coordinator) notifyModule(module Module, status *protocol.ConsumerGroupStatus, startTime time.Time, eventID string) {
 	defer nc.running.Done()
 
-	// Note - it is assumed that a read lock is already held when calling notifyModule
+	// Note - it is assumed that the cluster read locks and the group's lock are already held when calling notifyModule
 	cgroup, ok := nc.clusters[status.Cluster].Groups[status.Group]
 	if !ok {
 		// The group must have just been deleted
