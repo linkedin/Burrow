@@ -30,6 +30,7 @@ import (
 	"math/rand"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"text/template"
 	"time"
 
@@ -59,7 +60,18 @@ type consumerGroup struct {
 	ID         string
 	Start      time.Time
 	LastNotify map[string]time.Time
-	LastEval   time.Time
+	// lastEval is when this group was last sent for evaluation, in Unix nanoseconds. sendEvaluatorRequests reads
+	// and writes it while holding only a read lock on the cluster's groups, and two of those loops can overlap
+	// briefly after a ZooKeeper session bounce, so it is accessed atomically.
+	lastEval atomic.Int64
+}
+
+func (cg *consumerGroup) getLastEval() time.Time {
+	return time.Unix(0, cg.lastEval.Load())
+}
+
+func (cg *consumerGroup) setLastEval(t time.Time) {
+	cg.lastEval.Store(t.UnixNano())
 }
 
 type clusterGroups struct {
@@ -360,34 +372,38 @@ func (nc *Coordinator) sendEvaluatorRequests() {
 	defer nc.running.Done()
 
 	for nc.doEvaluations {
-		// Loop through all clusters and groups and send any evaluation requests that are due
-		timeNow := time.Now()
-		sendBefore := timeNow.Add(-time.Duration(nc.minInterval) * time.Second)
-
-		// Fire off evaluation requests for every group we know about
-		nc.clusterLock.RLock()
-		for cluster, consumerGroup := range nc.clusters {
-			consumerGroup.Lock.RLock()
-			for consumer, groupInfo := range consumerGroup.Groups {
-				if groupInfo.LastEval.Before(sendBefore) {
-					nc.Log.Debug("Evaluating group", zap.String("group", consumer))
-					go func(sendCluster string, sendConsumer string) {
-						nc.App.EvaluatorChannel <- &protocol.EvaluatorRequest{
-							Reply:   nc.evaluatorResponse,
-							Cluster: sendCluster,
-							Group:   sendConsumer,
-						}
-					}(cluster, consumer)
-					groupInfo.LastEval = timeNow
-				}
-			}
-			consumerGroup.Lock.RUnlock()
-		}
-		nc.clusterLock.RUnlock()
+		nc.sendDueEvaluatorRequests(time.Now())
 
 		// Sleep briefly to prevent a tight loop
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// sendDueEvaluatorRequests sends an evaluation request for every group that hasn't been evaluated in the last
+// minInterval seconds. Two calls can run at once (see consumerGroup.lastEval).
+func (nc *Coordinator) sendDueEvaluatorRequests(timeNow time.Time) {
+	sendBefore := timeNow.Add(-time.Duration(nc.minInterval) * time.Second)
+
+	// Fire off evaluation requests for every group we know about
+	nc.clusterLock.RLock()
+	for cluster, consumerGroup := range nc.clusters {
+		consumerGroup.Lock.RLock()
+		for consumer, groupInfo := range consumerGroup.Groups {
+			if groupInfo.getLastEval().Before(sendBefore) {
+				nc.Log.Debug("Evaluating group", zap.String("group", consumer))
+				go func(sendCluster string, sendConsumer string) {
+					nc.App.EvaluatorChannel <- &protocol.EvaluatorRequest{
+						Reply:   nc.evaluatorResponse,
+						Cluster: sendCluster,
+						Group:   sendConsumer,
+					}
+				}(cluster, consumer)
+				groupInfo.setLastEval(timeNow)
+			}
+		}
+		consumerGroup.Lock.RUnlock()
+	}
+	nc.clusterLock.RUnlock()
 }
 
 func (nc *Coordinator) responseLoop() {
@@ -514,10 +530,11 @@ func (nc *Coordinator) processConsumerList(cluster string, replyChan chan interf
 		for _, group := range consumerList {
 			consumerMap[group] = struct{}{}
 			if _, ok := nc.clusters[cluster].Groups[group]; !ok {
-				nc.clusters[cluster].Groups[group] = &consumerGroup{
+				newGroup := &consumerGroup{
 					LastNotify: make(map[string]time.Time),
-					LastEval:   time.Now().Add(-time.Duration(rand.Int63n(nc.minInterval*1000)) * time.Millisecond),
 				}
+				newGroup.setLastEval(time.Now().Add(-time.Duration(rand.Int63n(nc.minInterval*1000)) * time.Millisecond))
+				nc.clusters[cluster].Groups[group] = newGroup
 			}
 		}
 
