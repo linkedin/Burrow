@@ -411,8 +411,7 @@ func readString(buf *bytes.Buffer) (string, error) { // nolint:interfacer
 }
 
 func readCompactString(buf *bytes.Buffer) (string, error) { // nolint:interfacer
-	var strlen uint8
-	err := binary.Read(buf, binary.BigEndian, &strlen)
+	strlen, err := binary.ReadUvarint(buf)
 	if err != nil {
 		return "", err
 	}
@@ -422,14 +421,13 @@ func readCompactString(buf *bytes.Buffer) (string, error) { // nolint:interfacer
 		return "", nil // null or empty string
 	}
 
-	// For actual content, we need to read (length - 1) bytes
-	actualLength := int(strlen - 1)
-	strbytes := make([]byte, actualLength)
-	n, err := buf.Read(strbytes)
-	if (err != nil) || (n != actualLength) {
+	// The encoded length includes one extra byte; check the available data
+	// before converting the length to int.
+	actualLength := strlen - 1
+	if actualLength > uint64(buf.Len()) {
 		return "", errors.New("compact string underflow")
 	}
-	return string(strbytes), nil
+	return string(buf.Next(int(actualLength))), nil
 }
 
 func (module *KafkaClient) acceptConsumerGroup(group string) bool {

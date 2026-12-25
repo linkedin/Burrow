@@ -292,6 +292,36 @@ func TestKafkaClient_readCompactString(t *testing.T) {
 	assert.Nil(t, err, "Expected readCompactString to return no error")
 }
 
+func TestKafkaClient_readCompactString_MultibyteLength(t *testing.T) {
+	for _, length := range []int{126, 127, 255, 16383} {
+		t.Run(fmt.Sprint(length), func(t *testing.T) {
+			metadata := bytes.Repeat([]byte("x"), length)
+			buf := bytes.NewBuffer(binary.AppendUvarint(nil, uint64(length+1)))
+			buf.Write(metadata)
+			buf.WriteString("tail")
+
+			result, err := readCompactString(buf)
+			if assert.NoError(t, err) {
+				assert.True(t, string(metadata) == result, "metadata differs")
+				assert.True(t, buf.String() == "tail", "metadata did not end at the expected position")
+			}
+		})
+	}
+}
+
+func TestKafkaClient_readCompactString_InvalidLength(t *testing.T) {
+	for _, data := range [][]byte{
+		{0x80},                                // truncated varint
+		{0x80, 0x01, 'x'},                     // truncated metadata
+		binary.AppendUvarint(nil, ^uint64(0)), // length exceeds available bytes
+		bytes.Repeat([]byte{0xff}, 10),        // overflowing varint
+	} {
+		result, err := readCompactString(bytes.NewBuffer(data))
+		assert.Error(t, err)
+		assert.Empty(t, result)
+	}
+}
+
 func TestKafkaClient_readCompactString_Empty(t *testing.T) {
 	// Test with empty string (length 1)
 	buf := bytes.NewBuffer([]byte("\x01"))
@@ -552,6 +582,24 @@ func TestKafkaClient_decodeOffsetValueV4(t *testing.T) {
 	assert.Equalf(t, "", errorAt, "Expected decodeOffsetValueV4 to return empty errorAt, not %v", errorAt)
 	assert.Equalf(t, int64(8372), result.Offset, "Expected Offset to be 8372, not %v", result.Offset)
 	assert.Equalf(t, int64(1637), result.Timestamp, "Expected Timestamp to be 1637, not %v", result.Timestamp)
+}
+
+func TestKafkaClient_decodeOffsetValueV4_LongMetadata(t *testing.T) {
+	for _, length := range []int{126, 127, 255, 16383} {
+		t.Run(fmt.Sprint(length), func(t *testing.T) {
+			var buf bytes.Buffer
+			assert.NoError(t, binary.Write(&buf, binary.BigEndian, int64(8372)))
+			assert.NoError(t, binary.Write(&buf, binary.BigEndian, int32(0)))
+			buf.Write(binary.AppendUvarint(nil, uint64(length+1)))
+			buf.Write(bytes.Repeat([]byte("x"), length))
+			assert.NoError(t, binary.Write(&buf, binary.BigEndian, int64(1637)))
+
+			result, errorAt := decodeOffsetValueV4(&buf)
+			assert.Empty(t, errorAt)
+			assert.Equal(t, int64(8372), result.Offset)
+			assert.Equal(t, int64(1637), result.Timestamp)
+		})
+	}
 }
 
 var decodeOffsetValueV4Errors = []errorTestSetBytesWithString{
