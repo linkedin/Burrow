@@ -1000,6 +1000,34 @@ func TestInMemoryStorage_fetchTopic(t *testing.T) {
 	assert.False(t, ok, "Expected channel to be closed")
 }
 
+func TestInMemoryStorage_fetchTopic_MissingPartitionOffset(t *testing.T) {
+	module := startWithTestCluster("")
+
+	// Partition 0 has no leader, so only partition 1 has ever reported an offset
+	module.addBrokerOffset(&protocol.StorageRequest{
+		RequestType:         protocol.StorageSetBrokerOffset,
+		Cluster:             "testcluster",
+		Topic:               "testtopic",
+		Partition:           1,
+		TopicPartitionCount: 2,
+		Offset:              4321,
+		Timestamp:           9876,
+	}, module.Log)
+
+	request := protocol.StorageRequest{
+		RequestType: protocol.StorageFetchTopic,
+		Cluster:     "testcluster",
+		Topic:       "testtopic",
+		Reply:       make(chan interface{}),
+	}
+
+	// Can't read a reply without concurrency
+	go module.fetchTopic(&request, module.Log)
+	response := <-request.Reply
+
+	assert.Equal(t, []int64{-1, 4321}, response, "Expected offsets to be indexed by partition ID")
+}
+
 func TestInMemoryStorage_fetchTopic_BadCluster(t *testing.T) {
 	startTime := (time.Now().Unix() * 1000) - 100000
 	module := startWithTestConsumerOffsets("", startTime)

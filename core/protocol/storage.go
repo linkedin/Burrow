@@ -51,7 +51,7 @@ const (
 
 	// StorageFetchTopic is the request type to retrieve the current broker offsets (one per partition) for a topic.
 	// Requires Reply, Cluster, and Topic fields.
-	// Returns a []int64
+	// Returns a []int64 indexed by partition ID, with -1 for partitions that have no known offset
 	StorageFetchTopic StorageRequestConstant = 9
 
 	// StorageClearConsumerOwners is the request type to remove all partition owner information for a single group.
