@@ -764,9 +764,12 @@ func (module *InMemoryStorage) fetchTopic(request *protocol.StorageRequest, requ
 
 	offsetList := make([]int64, 0, len(topicList))
 	for _, partition := range topicList {
+		// Keep the list index equal to the partition ID, even if we don't have an offset for the partition yet
+		offset := int64(-1)
 		if partition.Value != nil {
-			offsetList = append(offsetList, partition.Value.(*brokerOffset).Offset)
+			offset = partition.Value.(*brokerOffset).Offset
 		}
+		offsetList = append(offsetList, offset)
 	}
 	clusterMap.brokerLock.RUnlock()
 

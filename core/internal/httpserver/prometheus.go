@@ -147,6 +147,10 @@ func (hc *Coordinator) handlePrometheusMetrics() http.HandlerFunc {
 			// Topics
 			for _, topic := range listTopics(hc.App, cluster) {
 				for partitionNumber, offset := range getTopicDetail(hc.App, cluster, topic) {
+					if offset < 0 {
+						// No broker offset for this partition yet
+						continue
+					}
 					topicPartitionOffsetGauge.With(map[string]string{
 						"cluster":   cluster,
 						"topic":     topic,
