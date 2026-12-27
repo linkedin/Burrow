@@ -549,6 +549,11 @@ func (nc *Coordinator) notifyModule(module Module, status *protocol.ConsumerGrou
 		return
 	}
 
+	// The incident closed without a close notification, so let send-once send again for the next incident
+	if (!startTime.IsZero()) && (status.Status == protocol.StatusOK) && viper.GetBool("notifier."+moduleName+".send-once") {
+		cgroup.LastNotify[moduleName] = time.Time{}
+	}
+
 	// Only send a notification if the current status is above the module's threshold
 	if int(status.Status) < viper.GetInt("notifier."+module.GetName()+".threshold") {
 		return

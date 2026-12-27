@@ -593,6 +593,46 @@ func TestCoordinator_checkAndSendResponseToModules(t *testing.T) {
 	}
 }
 
+func TestCoordinator_checkAndSendResponseToModules_SendOncePerIncident(t *testing.T) {
+	coordinator := fixtureCoordinator()
+	coordinator.notifyModuleFunc = coordinator.notifyModule
+	coordinator.clusterLock = &sync.RWMutex{}
+	coordinator.clusters = map[string]*clusterGroups{
+		"testcluster": {
+			Lock: &sync.RWMutex{},
+			Groups: map[string]*consumerGroup{
+				"testgroup": {LastNotify: make(map[string]time.Time)},
+			},
+		},
+	}
+
+	viper.Reset()
+	viper.Set("notifier.test.threshold", 2)
+	viper.Set("notifier.test.send-once", true)
+
+	mockModule := &helpers.MockModule{}
+	coordinator.modules = map[string]protocol.Module{"test": mockModule}
+	mockModule.On("GetName").Return("test")
+	mockModule.On("GetGroupAllowlist").Return((*regexp.Regexp)(nil))
+	mockModule.On("GetGroupDenylist").Return((*regexp.Regexp)(nil))
+	mockModule.On("AcceptConsumerGroup", mock.Anything).Return(true)
+	mockModule.On("Notify", mock.Anything, mock.Anything, mock.Anything, false).Return()
+
+	// Two incidents, separated by a recovery, with repeated evaluations during each one
+	for _, status := range []protocol.StatusConstant{
+		protocol.StatusWarning, protocol.StatusWarning, protocol.StatusOK, protocol.StatusError, protocol.StatusError,
+	} {
+		coordinator.running.Add(1)
+		coordinator.checkAndSendResponseToModules(&protocol.ConsumerGroupStatus{
+			Cluster: "testcluster",
+			Group:   "testgroup",
+			Status:  status,
+		})
+	}
+
+	mockModule.AssertNumberOfCalls(t, "Notify", 2)
+}
+
 func TestCoordinator_ExecuteTemplate(t *testing.T) {
 	tmpl, _ := template.New("test").Parse("{{.ID}} {{.Cluster}} {{.Group}} {{.Result.Status}}")
 
